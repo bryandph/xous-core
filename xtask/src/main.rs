@@ -1007,6 +1007,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("dabao") => {
             let board = "board-dabao";
             let sigblock_size = bao1x_api::signatures::SIGBLOCK_LEN;
+            if env::args().filter(|x| x == "--thirdparty-test").count() != 0 {
+                builder.set_thirdparty_test(true);
+            }
             update_flash_origin(
                 "loader/src/platform/bao1x/link.x",
                 (bao1x_api::LOADER_START + sigblock_size + STATICS_LEN) as u32,

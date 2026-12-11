@@ -1291,6 +1291,10 @@ impl Builder {
                 if cfg!(target_arch = "x86_64") {
                     cmd.env("RUSTFLAGS", r#"--cfg sha2_256_backend="x86_sha""#);
                 }
+                // the loader's key block is what the kernel and the detached app are checked against
+                if self.thirdparty_test {
+                    cmd.arg("--fake-pubkeys");
+                }
                 cmd.status()?
             } else {
                 let mut cmd = cargo(&self.cargo_configs);
