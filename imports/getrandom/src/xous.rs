@@ -21,9 +21,15 @@ use crate::util::slice_as_uninit;
 
 static TRNG_CONN: AtomicU32 = AtomicU32::new(0);
 
+// flatipc signs a buffer with a hash of its type's whole definition, comments
+// and attributes included, and the TRNG servers refuse a buffer whose signature
+// differs from theirs. This must stay token for token the same as `TrngBuf` in
+// services/trng/src/api.rs and services/bao1x-hal-service/src/trng/mod.rs.
 #[derive(Debug, flatipc::Ipc)]
+#[allow(dead_code)]
+/// Note that this structure is mirrored in imports/getrandom/src/xous.rs
 #[repr(C)]
-struct TrngBuf {
+pub struct TrngBuf {
     pub data: [u32; 1020],
     pub len: u16,
 }
