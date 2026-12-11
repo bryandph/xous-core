@@ -613,7 +613,7 @@ impl ClockManagerImpl {
         ];
         let fsvalid = self.sysctrl.r(utra::sysctrl::SFR_CGUFSVLD);
         for (i, &(name, shift, offset)) in clk_desc.iter().enumerate() {
-            if (1 << i as u32) & fsvalid != 0 {
+            if (1 << (7 - i)) & fsvalid != 0 {
                 let fsfreq = unsafe { (self.sysctrl.base().add(offset).read_volatile() >> shift) & 0xffff };
                 readings.push((name.to_string(), fsfreq));
             }
