@@ -21,6 +21,9 @@ use crate::util::slice_as_uninit;
 
 static TRNG_CONN: AtomicU32 = AtomicU32::new(0);
 
+/// The most bytes one FillTrng message carries: `TrngBuf::data` is 1020 words.
+const FILL_CHUNK: usize = 1020 * 4;
+
 // flatipc signs a buffer with a hash of its type's whole definition, comments
 // and attributes included, and the TRNG servers refuse a buffer whose signature
 // differs from theirs. This must stay token for token the same as `TrngBuf` in
@@ -114,31 +117,20 @@ fn fill_bytes(dest: &mut [MaybeUninit<u8>]) {
     if dest.len() < 64 {
         fill_bytes_via_next(dest);
     } else {
-        // big chunks handled here, using in-place transformations
-        for chunk in dest.chunks_exact_mut(4096) {
-            let chunk_u32 =
-                unsafe { core::slice::from_raw_parts_mut(chunk.as_mut_ptr() as *mut u32, chunk.len() / 4) };
-            fill_buf(chunk_u32);
-        }
-        // smaller chunks, we absorb the fill_buf routine above here so we amortize the cost of
-        // initializing the empty 4k-page...
-        let remainder = dest.chunks_exact_mut(4096).into_remainder();
-        if remainder.len() != 0 {
+        // Each chunk goes in one TrngBuf, which holds 1020 words, and is copied
+        // out byte by byte, so `dest` need not be aligned for u32.
+        for chunk in dest.chunks_mut(FILL_CHUNK) {
             let mut tb = TrngBuf { data: [0; 1020], len: 0 };
-            tb.len = if remainder.len() % 4 == 0 {
-                (remainder.len() / 4) as u16
-            } else {
-                1 + (remainder.len() / 4) as u16
-            };
+            tb.len = chunk.len().div_ceil(4) as u16;
             let mut buf = tb.into_ipc();
             buf.lend_mut(TRNG_CONN.load(Ordering::SeqCst), 1 /* FillTrng */).unwrap();
 
             // transform the whole buffer into a ret_u8 slice (including trailing zeroes)
             let ret_u8 =
                 unsafe { core::slice::from_raw_parts(buf.data.as_ptr() as *mut u8, buf.data.len() * 4) };
-            // we've allocated an extra remainder word to handle the last word overflow, if anything
-            // we'll end up throwing away a couple of unused bytes, but better than copying zeroes!
-            remainder.copy_from_slice(slice_as_uninit(&ret_u8[..remainder.len()]));
+            // a chunk that is not a whole number of words throws away the last
+            // word's unused bytes
+            chunk.copy_from_slice(slice_as_uninit(&ret_u8[..chunk.len()]));
         }
     }
 }
