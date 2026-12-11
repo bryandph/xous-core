@@ -15,7 +15,10 @@ use bao1x_hal::board::{BOOKEND_END, BOOKEND_START};
 use bao1x_hal::udma::FLASH_SECTOR_LEN;
 use bao1x_hal::{
     acram::{OneWayCounter, SlotManager},
-    board::{CHAFF_KEYS, COLLATERAL_ERASURE_ALIAS, NUISANCE_KEYS_0, NUISANCE_KEYS_1, ROOT_SEED, THE_FLAG_1},
+    board::{
+        CHAFF_KEYS, COLLATERAL_ERASURE_ALIAS, COLLATERAL_SECRET, NUISANCE_KEYS_0, NUISANCE_KEYS_1, ROOT_SEED,
+        THE_FLAG_1,
+    },
     rram::Reram,
 };
 use hkdf::Hkdf;
@@ -150,6 +153,18 @@ impl KeyStore {
         collateral == &check_val
     }
 
+    /// returns `true` if the chip is running third-party (OEM) firmware
+    pub fn is_oem(&self) -> bool { self.owc.get(OEM_MODE).unwrap() != 0 }
+
+    /// returns `true` if every secret collateral slot holds a key, i.e. none of them reads as all-zero
+    /// (never provisioned) or all erase-value (erased by boot0).
+    pub fn is_collateral_keyed(&mut self) -> bool {
+        let collateral = self.slot_mgr.read(&COLLATERAL_SECRET).unwrap();
+        collateral
+            .chunks(SLOT_ELEMENT_LEN_BYTES)
+            .all(|key| !key.iter().all(|&b| b == 0) && !key.iter().all(|&b| b == bao1x_hal::ERASE_VALUE))
+    }
+
     pub fn derive_master_key(&mut self) {
         let mut ikm = Vec::<u8>::new();
         let mut salt = Vec::<u8>::new();
@@ -195,8 +210,8 @@ impl KeyStore {
 
         // reserve enough space so we don't risk invoking the allocator during the extensions
         // we don't know what the allocator does, if it's data-dependent, that's a side channel.
-        // length is the master seed(1) + chaff(1) + nuisance(nk_len)
-        ikm.reserve((nk_len + 1 + 1) * KEY_LEN);
+        // length is the master seed(1) + chaff(1) + nuisance(nk_len) + collateral, if it is used
+        ikm.reserve((nk_len + 1 + 1 + COLLATERAL_SECRET.len()) * KEY_LEN);
 
         // guarantee an even distribution of 1/0 in the selectors
         let mut selector = vec![true, false].repeat(nk.len() / 2);
@@ -252,6 +267,19 @@ impl KeyStore {
         log::info!("chaff: {:x?}", &chaff_xor[..8]);
         ikm.extend_from_slice(&chaff_xor);
         assert!(ikm.len() == (nk_len + 1 + 1) * KEY_LEN); // sanity check that all keys were in fact added
+
+        // Third-party firmware mixes the secret collateral keys into the master key. boot0 erases
+        // collateral whenever the next stage is not one the third party counter-signed, so any image
+        // that Baochip or another party signs derives a different master key and cannot unwrap the
+        // third party's data. Baochip's own firmware leaves collateral out: for it the slots are always
+        // in the erased state, and its protection is the erasure of the keys read above.
+        //
+        // On a third-party chip those keys are erased on every boot, which makes collateral the only
+        // secret in this derivation.
+        if self.owc.get(OEM_MODE).unwrap() != 0 {
+            ikm.extend_from_slice(self.slot_mgr.read(&COLLATERAL_SECRET).unwrap());
+            assert!(ikm.len() == (nk_len + 1 + 1 + COLLATERAL_SECRET.len()) * KEY_LEN);
+        }
 
         // add salt
         // UUID is a random unique number made by the TRNG
