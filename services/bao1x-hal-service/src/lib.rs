@@ -3,6 +3,7 @@ pub mod trng;
 
 use bao1x_api::*;
 use bao1x_hal::clocks::ClockOp;
+pub use bao1x_hal::clocks::{DEFAULT_PKE_DIVIDER, PkeClock};
 use bao1x_hal::udma::{AdcExtChannel, AdcSource};
 use chrono::{DateTime, Offset, TimeZone, Utc};
 use num_traits::*;
@@ -368,6 +369,47 @@ impl ClockManager {
         ) {
             Ok(xous::Result::Scalar1(clk)) => clk as u32,
             _ => unimplemented!(),
+        }
+    }
+
+    /// Read the divider and the latest PKE and PLL1 frequency sensor readings.
+    /// A reading may still reflect the previous clock rate just after setting the divider.
+    pub fn get_pke(&self) -> Result<PkeClock, xous::Error> {
+        match send_message(
+            self.conn,
+            Message::new_blocking_scalar(
+                SusresOp::PlatformSpecific.to_usize().unwrap(),
+                ClockOp::GetPke.to_usize().unwrap(),
+                0,
+                0,
+                0,
+            ),
+        )? {
+            xous::Result::Scalar5(divider, pke_mhz, pll1_mhz, cgusec, valid) => Ok(PkeClock {
+                divider: divider as u8,
+                measured_mhz: (valid & 1 != 0).then_some(pke_mhz as u16),
+                pll1_mhz: (valid & 2 != 0).then_some(pll1_mhz as u16),
+                cgusec: cgusec as u16,
+            }),
+            _ => Err(xous::Error::InternalError),
+        }
+    }
+
+    /// Set the raw PKE divider without changing clock-skipping configuration.
+    /// Only call while the PKE is idle. The caller must select a divider appropriate for PLL1.
+    pub fn set_pke_divider(&self, divider: u8) -> Result<(), xous::Error> {
+        match send_message(
+            self.conn,
+            Message::new_blocking_scalar(
+                SusresOp::PlatformSpecific.to_usize().unwrap(),
+                ClockOp::SetPkeDivider.to_usize().unwrap(),
+                divider as usize,
+                0,
+                0,
+            ),
+        )? {
+            xous::Result::Scalar1(1) => Ok(()),
+            _ => Err(xous::Error::InternalError),
         }
     }
 

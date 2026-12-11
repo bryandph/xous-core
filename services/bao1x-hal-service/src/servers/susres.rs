@@ -234,7 +234,7 @@ fn susres_service() {
 
                         bio.prep_freq_change(false);
                         clk_mgr.set_fclk_fd(fclk_fd_backup); // restore the FD for fclk, as it is side-effected by WFI
-                        // fast PLL setting
+                        // Restore the PLL. Neither WFI nor clock reinit rewrites the PKE divider.
                         clk_mgr.restore_wfi();
                         bio.update_bio_freq(clk_mgr.fclk);
 
@@ -439,6 +439,30 @@ fn susres_service() {
                                     // let user know closest achievable frequency
                                     xous::return_scalar2(msg.sender, 0, achievable_freq as usize).unwrap();
                                 }
+                            }
+                            Some(ClockOp::GetPke) => {
+                                let pke = clk_mgr.pke_clock();
+                                let valid = (pke.measured_mhz.is_some() as usize)
+                                    | ((pke.pll1_mhz.is_some() as usize) << 1);
+                                xous::return_scalar5(
+                                    msg.sender,
+                                    pke.divider as usize,
+                                    pke.measured_mhz.unwrap_or(0) as usize,
+                                    pke.pll1_mhz.unwrap_or(0) as usize,
+                                    pke.cgusec as usize,
+                                    valid,
+                                )
+                                .unwrap();
+                            }
+                            Some(ClockOp::SetPkeDivider) => {
+                                let accepted = if let Ok(fd) = u8::try_from(arg2) {
+                                    clk_mgr.set_pke_fd(fd);
+                                    // PKE diagnostics are read live, so no cached clocks need updating.
+                                    1
+                                } else {
+                                    0
+                                };
+                                xous::return_scalar(msg.sender, accepted).unwrap();
                             }
                             Some(ClockOp::ResetReason) => {
                                 xous::return_scalar(msg.sender, clk_mgr.reset_reason().raw_value() as usize)
