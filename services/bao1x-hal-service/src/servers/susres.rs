@@ -450,7 +450,7 @@ fn susres_service() {
                                     pke.measured_mhz.unwrap_or(0) as usize,
                                     pke.pll1_mhz.unwrap_or(0) as usize,
                                     pke.cgusec as usize,
-                                    valid,
+                                    valid | ((pke.ipcpllq as usize) << 16),
                                 )
                                 .unwrap();
                             }
