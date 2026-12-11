@@ -62,19 +62,40 @@ pub enum ClockOp {
     SetPkeDivider,
 }
 
-/// PKE divider used by the real-hardware RSA demo at its 700 MHz clock setting.
-/// Measure the PKE clock if using a different PLL configuration.
-pub const DEFAULT_PKE_DIVIDER: u8 = 0x0f;
+/// Keep the PKE gate at 0xff: it drops ticks, not pulse width. Use PLL1's
+/// post-dividers to set the PKE frequency.
+pub const DEFAULT_PKE_DIVIDER: u8 = 0xff;
+
+/// PKE timing limit across corners (bunnie: "supposedly this thing can clock up to 200MHz").
+const PKE_MAX_HZ: u32 = 200_000_000;
+
+fn pke_post_dividers(vco_hz: u32) -> (u32, u32) {
+    // Each stage divides by 1..=8. For equal products, prefer the more balanced pair.
+    let mut best = (8, 8);
+    for q0 in 1..=8 {
+        for q1 in 1..=q0 {
+            let product = q0 * q1;
+            if product < best.0 * best.1
+                && u64::from(vco_hz) <= u64::from(PKE_MAX_HZ) * u64::from(product)
+            {
+                best = (q0, q1);
+            }
+        }
+    }
+    best
+}
 
 /// Live PKE clock diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PkeClock {
-    /// Raw 8-bit fractional divider; the nominal ratio is (divider + 1) / 256.
+    /// Raw PKE tick gate setting; 0xff passes every tick unless CGUSEC skips clocks.
     pub divider: u8,
     /// Last PKE frequency sensor reading in MHz, if valid.
     pub measured_mhz: Option<u16>,
     /// Last PLL1 frequency sensor reading in MHz, if valid.
     pub pll1_mhz: Option<u16>,
+    /// Raw IPCPLLQ. PLL1's divisors are bits 10:8 and 14:12, each plus one.
+    pub ipcpllq: u16,
     /// Only the PKE clock-skipping bits of CGUSEC: enable at bit 12, level at bits 11:8.
     pub cgusec: u16,
 }
@@ -206,14 +227,13 @@ where
     } else {
         cgu.wo(sysctrl::SFR_IPCPLLF, pll_params.frac | (1 << 24));
     }
-    // TODO: don't cheeseball the pll1 output dividers to be 1/4th of pll0 - use a PKE target frequency
-    // instead
+    let (pke_q0, pke_q1) = pke_post_dividers(pll_params.vco_freq_hz);
     cgu.wo(
         sysctrl::SFR_IPCPLLQ,
-        (4 * (pll_params.q1 as u32 - 1) << 12)
-            | 4 * (pll_params.q0 as u32 - 1) << 8
-            | ((pll_params.q1 as u32 - 1) << 4)
-            | pll_params.q0 as u32 - 1,
+        (((pke_q1 - 1) & 0x7) << 12)
+            | (((pke_q0 - 1) & 0x7) << 8)
+            | (((pll_params.q1 as u32 - 1) & 0x7) << 4)
+            | ((pll_params.q0 as u32 - 1) & 0x7),
     );
 
     //               VCO bias   CPP bias   CPI bias
@@ -230,6 +250,7 @@ where
     }
 
     bao1x_api::bollard!(6);
+    cgu.wo(sysctrl::SFR_CGUFDPKE, DEFAULT_PKE_DIVIDER as u32);
     cgu.wo(sysctrl::SFR_CGUSEL0, 1);
     cgu.wo(sysctrl::SFR_CGUSET, 0x32);
     bao1x_api::bollard!(6);
@@ -554,13 +575,15 @@ impl ClockManagerImpl {
     pub fn pke_clock(&self) -> PkeClock {
         use utra::sysctrl;
 
-        // sysctrl's freqmeter packs fclk through PLL1 from bit 7 down to bit 0.
+        // RTL orders the valid bits from fclk (7) to PLL1 (0). PKE and PLL1 are
+        // the low halfwords at 0x40 and 0x4c. Valid samples can predate a clock change.
         let valid = self.sysctrl.r(sysctrl::SFR_CGUFSVLD);
         PkeClock {
             divider: self.sysctrl.rf(sysctrl::SFR_CGUFDPKE_SFR_CGUFDPKE) as u8,
             measured_mhz: (valid & (1 << 6) != 0)
                 .then(|| self.sysctrl.r(sysctrl::SFR_CGUFSSR_FSFREQ0) as u16),
             pll1_mhz: (valid & 1 != 0).then(|| self.sysctrl.r(sysctrl::SFR_CGUFSSR_FSFREQ3) as u16),
+            ipcpllq: self.sysctrl.r(sysctrl::SFR_IPCPLLQ) as u16,
             cgusec: (self.sysctrl.r(sysctrl::SFR_CGUSEC) & 0x1f00) as u16,
         }
     }

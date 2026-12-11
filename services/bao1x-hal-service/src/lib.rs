@@ -372,8 +372,8 @@ impl ClockManager {
         }
     }
 
-    /// Read the divider and the latest PKE and PLL1 frequency sensor readings.
-    /// A reading may still reflect the previous clock rate just after setting the divider.
+    /// Read PKE clock configuration and the latest PKE and PLL1 frequency sensor readings.
+    /// After a clock change the sensor readings may lag the register values.
     pub fn get_pke(&self) -> Result<PkeClock, xous::Error> {
         match send_message(
             self.conn,
@@ -385,18 +385,20 @@ impl ClockManager {
                 0,
             ),
         )? {
-            xous::Result::Scalar5(divider, pke_mhz, pll1_mhz, cgusec, valid) => Ok(PkeClock {
+            xous::Result::Scalar5(divider, pke_mhz, pll1_mhz, cgusec, status) => Ok(PkeClock {
                 divider: divider as u8,
-                measured_mhz: (valid & 1 != 0).then_some(pke_mhz as u16),
-                pll1_mhz: (valid & 2 != 0).then_some(pll1_mhz as u16),
+                measured_mhz: (status & 1 != 0).then_some(pke_mhz as u16),
+                pll1_mhz: (status & 2 != 0).then_some(pll1_mhz as u16),
+                ipcpllq: (status >> 16) as u16,
                 cgusec: cgusec as u16,
             }),
             _ => Err(xous::Error::InternalError),
         }
     }
 
-    /// Set the raw PKE divider without changing clock-skipping configuration.
-    /// Only call while the PKE is idle. The caller must select a divider appropriate for PLL1.
+    /// Set the raw PKE tick gate without changing CGUSEC. Only call while the PKE is idle.
+    /// Leave at `DEFAULT_PKE_DIVIDER` for normal operation. Dropping ticks does not make an
+    /// overclocked PLL1 safe for the PKE.
     pub fn set_pke_divider(&self, divider: u8) -> Result<(), xous::Error> {
         match send_message(
             self.conn,
