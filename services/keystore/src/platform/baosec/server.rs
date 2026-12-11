@@ -19,7 +19,15 @@ pub fn keystore(sid: SID) -> ! {
     // derive the master key
     store.derive_master_key();
 
-    if store.is_collateral_erased() {
+    if store.is_oem() {
+        // third-party firmware: collateral is part of the master key, so it has to hold keys
+        if store.is_collateral_keyed() {
+            log::info!("{}COLLATERAL.KEYED,{}", BOOKEND_START, BOOKEND_END);
+        } else {
+            log::error!("Collateral holds no keys - the master key is not secret!");
+            log::info!("{}COLLATERAL.UNKEYED,{}", BOOKEND_START, BOOKEND_END);
+        }
+    } else if store.is_collateral_erased() {
         log::info!("{}COLLATERAL.ERASED,{}", BOOKEND_START, BOOKEND_END);
     } else {
         log::error!("Collateral is not erased - protocol error for Baochip firmwares!");
