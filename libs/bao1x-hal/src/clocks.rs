@@ -58,6 +58,25 @@ pub enum ClockOp {
     SetFclk,
     DeepSleep,
     ResetReason,
+    GetPke,
+    SetPkeDivider,
+}
+
+/// PKE divider used by the real-hardware RSA demo at its 700 MHz clock setting.
+/// Measure the PKE clock if using a different PLL configuration.
+pub const DEFAULT_PKE_DIVIDER: u8 = 0x0f;
+
+/// Live PKE clock diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PkeClock {
+    /// Raw 8-bit fractional divider; the nominal ratio is (divider + 1) / 256.
+    pub divider: u8,
+    /// Last PKE frequency sensor reading in MHz, if valid.
+    pub measured_mhz: Option<u16>,
+    /// Last PLL1 frequency sensor reading in MHz, if valid.
+    pub pll1_mhz: Option<u16>,
+    /// Only the PKE clock-skipping bits of CGUSEC: enable at bit 12, level at bits 11:8.
+    pub cgusec: u16,
 }
 
 /// Requires:
@@ -529,6 +548,26 @@ impl ClockManagerImpl {
             utra::sysctrl::SFR_CGUFD_CFGFDCR_0_4_4,
             self.sysctrl.r(utra::sysctrl::SFR_CGUFD_CFGFDCR_0_4_4) & !0xFF | fd as u32,
         );
+        self.sysctrl.wo(utra::sysctrl::SFR_CGUSET, 0x32);
+    }
+
+    pub fn pke_clock(&self) -> PkeClock {
+        use utra::sysctrl;
+
+        // sysctrl's freqmeter packs fclk through PLL1 from bit 7 down to bit 0.
+        let valid = self.sysctrl.r(sysctrl::SFR_CGUFSVLD);
+        PkeClock {
+            divider: self.sysctrl.rf(sysctrl::SFR_CGUFDPKE_SFR_CGUFDPKE) as u8,
+            measured_mhz: (valid & (1 << 6) != 0)
+                .then(|| self.sysctrl.r(sysctrl::SFR_CGUFSSR_FSFREQ0) as u16),
+            pll1_mhz: (valid & 1 != 0).then(|| self.sysctrl.r(sysctrl::SFR_CGUFSSR_FSFREQ3) as u16),
+            cgusec: (self.sysctrl.r(sysctrl::SFR_CGUSEC) & 0x1f00) as u16,
+        }
+    }
+
+    pub fn set_pke_fd(&mut self, fd: u8) {
+        // Leave CGUSEC alone: changing the divider must not disable clock-skipping hardening.
+        self.sysctrl.wo(utra::sysctrl::SFR_CGUFDPKE, fd as u32);
         self.sysctrl.wo(utra::sysctrl::SFR_CGUSET, 0x32);
     }
 
