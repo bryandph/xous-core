@@ -609,7 +609,7 @@ pub(crate) fn main_hw() -> ! {
                                     log::info!("No listener binary: {:x?}", &serial_buf);
                                 }
                             }
-                            serial_buf.clear();
+                            api::wipe(&mut serial_buf);
                         }
                         SerialListenMode::ConsoleListener => {
                             match std::str::from_utf8(&serial_buf) {
@@ -622,7 +622,7 @@ pub(crate) fn main_hw() -> ! {
                                     log::info!("Non UTF-8 received on console: {:x?}", &serial_buf);
                                 }
                             }
-                            serial_buf.clear();
+                            api::wipe(&mut serial_buf);
                         }
                         SerialListenMode::AsciiListener(maybe_delimiter) => {
                             if let Some(delimiter) = maybe_delimiter {
@@ -653,7 +653,7 @@ pub(crate) fn main_hw() -> ! {
                                 response.replace(buf).unwrap();
                                 // the rx_msg will drop and respond to the listener
                                 serial_rx_trigger = false;
-                                serial_buf.clear();
+                                api::wipe(&mut serial_buf);
                             }
                         }
                         SerialListenMode::BinaryListener => {
@@ -666,8 +666,9 @@ pub(crate) fn main_hw() -> ! {
                                     };
                                     let mut buf = response.to_original::<UsbSerialBinary, _>().unwrap();
                                     let n = serial_buf.len().min(SERIAL_BINARY_BUFLEN);
-                                    let at_most_one_page: Vec<u8> = serial_buf.drain(..n).collect();
+                                    let mut at_most_one_page = api::take_front(&mut serial_buf, n);
                                     buf.d.extend_from_slice(&at_most_one_page);
+                                    api::scrub(&mut at_most_one_page);
                                     response.replace(buf).unwrap();
                                     // the rx_msg will drop and respond to the listener
                                 }
@@ -700,8 +701,9 @@ pub(crate) fn main_hw() -> ! {
                         };
                         let mut buf = response.to_original::<UsbSerialBinary, _>().unwrap();
                         let n = serial_buf.len().min(SERIAL_BINARY_BUFLEN);
-                        let at_most_one_page: Vec<u8> = serial_buf.drain(..n).collect();
+                        let mut at_most_one_page = api::take_front(&mut serial_buf, n);
                         buf.d.extend_from_slice(&at_most_one_page);
+                        api::scrub(&mut at_most_one_page);
                         response.replace(buf).unwrap();
                         // the rx_msg will drop and respond to the listener
                     }
@@ -768,7 +770,9 @@ pub(crate) fn main_hw() -> ! {
                                 };
                                 let mut buf = response.to_original::<UsbSerialBinary, _>().unwrap();
                                 let chars_avail = serial_buf.len().min(SERIAL_BINARY_BUFLEN);
-                                buf.d.copy_from_slice(serial_buf.drain(..chars_avail).as_slice());
+                                let mut at_most_one_page = api::take_front(&mut serial_buf, chars_avail);
+                                buf.d.extend_from_slice(&at_most_one_page);
+                                api::scrub(&mut at_most_one_page);
                                 response.replace(buf).unwrap();
                                 // the rx_msg will drop and respond to the listener
                             }
@@ -791,7 +795,7 @@ pub(crate) fn main_hw() -> ! {
                                 // the rx_msg will drop and respond to the listener
                                 serial_rx_trigger = false;
                                 // what was just handed over must not be handed over again
-                                serial_buf.clear();
+                                api::wipe(&mut serial_buf);
                             }
                             None => {} // do nothing
                         }
