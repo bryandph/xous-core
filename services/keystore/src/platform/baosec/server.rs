@@ -134,6 +134,31 @@ pub fn keystore(sid: SID) -> ! {
                     if store.is_developer() { scalar.arg1 = 0 } else { scalar.arg1 = 1 }
                 }
             }
+            Opcode::CollateralAudit => {
+                if let Some(scalar) = msg.body.scalar_message_mut() {
+                    let (oem, state, public) = store.collateral_audit();
+                    let word = |i: usize| u32::from_le_bytes(public[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+                    match scalar.arg1 {
+                        0 => {
+                            scalar.arg1 = oem as usize;
+                            scalar.arg2 = state.to_usize().unwrap();
+                            scalar.arg3 = 0;
+                            scalar.arg4 = 0;
+                        }
+                        half @ (1 | 2) => {
+                            let base = (half - 1) * 4;
+                            scalar.arg1 = word(base);
+                            scalar.arg2 = word(base + 1);
+                            scalar.arg3 = word(base + 2);
+                            scalar.arg4 = word(base + 3);
+                        }
+                        _ => {
+                            scalar.arg1 = usize::MAX;
+                            scalar.arg2 = usize::MAX;
+                        }
+                    }
+                }
+            }
             Opcode::IncOneWayCounter => {
                 if let Some(scalar) = msg.body.scalar_message_mut() {
                     if [scalar.arg2, scalar.arg3, scalar.arg4] == OWC_MAGIC_INC

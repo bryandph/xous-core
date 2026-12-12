@@ -40,9 +40,25 @@ pub enum Opcode {
     /// Set bootwait parameters
     Bootwait = 4096,
     IsDeveloper = 4097,
+    /// Evidence that third-party firmware keyed its collateral, for the checks Baochip runs
+    /// before signing a third-party boot1. `arg1` picks the answer: 0 gives the OEM_MODE
+    /// counter and the state of the secret slots, 1 and 2 give the two halves of the public
+    /// collateral slot. Nothing secret leaves the keystore.
+    CollateralAudit = 4098,
 
     /// Used to map unknown opcodes
     InvalidCall = 65535,
+}
+
+/// State of the secret collateral slots, as `CollateralAudit` reports it.
+#[derive(num_derive::FromPrimitive, num_derive::ToPrimitive, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollateralState {
+    /// Every secret slot holds something other than all zeros or all erase value.
+    Keyed = 0,
+    /// Every secret slot reads as the erase value.
+    Erased = 1,
+    /// Anything else: a slot never written, or a partial erase.
+    Mixed = 2,
 }
 
 #[derive(num_derive::FromPrimitive, num_derive::ToPrimitive, Debug)]

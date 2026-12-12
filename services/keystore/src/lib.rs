@@ -4,11 +4,21 @@ pub use cipher::{
     consts::U16, generic_array::GenericArray, inout::InOut,
 };
 use keystore_api::*;
+pub use keystore_api::CollateralState;
 use num_traits::*;
 use xous::CID;
 use xous_ipc::Buffer;
 pub(crate) type BatchBlocks = GenericArray<Block, U16>;
 use std::convert::TryInto;
+
+/// What `Keystore::collateral_audit` reports. Nothing in it is secret: the public collateral
+/// slot exists to be disclosed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollateralAudit {
+    pub oem_mode: u32,
+    pub state: CollateralState,
+    pub public: [u8; 32],
+}
 
 #[derive(Debug)] // there is no confidential information in the external structure; it's safe to Debug it
 pub struct Keystore {
@@ -208,6 +218,29 @@ impl Keystore {
             }
             _ => unimplemented!(),
         }
+    }
+
+    /// Evidence that third-party firmware keyed its collateral: the OEM_MODE counter, the
+    /// state of the secret slots and the public slot's value. Erasure runs from the low slot
+    /// to the high one, so a public slot that changes means the secret ones were replaced.
+    pub fn collateral_audit(&self) -> Result<CollateralAudit, xous::Error> {
+        let ask = |which: usize| match xous::send_message(
+            self.conn,
+            xous::Message::new_blocking_scalar(Opcode::CollateralAudit.to_usize().unwrap(), which, 0, 0, 0),
+        )? {
+            xous::Result::Scalar5(_, a1, a2, a3, a4) => Ok([a1, a2, a3, a4]),
+            _ => Err(xous::Error::InternalError),
+        };
+        let head = ask(0)?;
+        let state = CollateralState::from_usize(head[1]).ok_or(xous::Error::InternalError)?;
+        let mut public = [0u8; 32];
+        for half in 0..2 {
+            for (i, word) in ask(half + 1)?.iter().enumerate() {
+                let at = half * 16 + i * 4;
+                public[at..at + 4].copy_from_slice(&(*word as u32).to_le_bytes());
+            }
+        }
+        Ok(CollateralAudit { oem_mode: head[0] as u32, state, public })
     }
 
     pub fn set_flags(&self, flags: BackupFlags) -> Result<(), xous::Error> {

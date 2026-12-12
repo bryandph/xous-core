@@ -165,6 +165,25 @@ impl KeyStore {
             .all(|key| !key.iter().all(|&b| b == 0) && !key.iter().all(|&b| b == bao1x_hal::ERASE_VALUE))
     }
 
+    /// The OEM_MODE counter, the state of the secret collateral slots and the public
+    /// collateral slot. The secret slots are only classified, never copied out.
+    pub fn collateral_audit(&mut self) -> (u32, keystore_api::CollateralState, [u8; SLOT_ELEMENT_LEN_BYTES]) {
+        let oem = self.owc.get(OEM_MODE).unwrap();
+        let state = {
+            let secret = self.slot_mgr.read(&COLLATERAL_SECRET).unwrap();
+            let blank = |key: &[u8], v: u8| key.iter().all(|&b| b == v);
+            if secret.chunks(SLOT_ELEMENT_LEN_BYTES).all(|k| !blank(k, 0) && !blank(k, bao1x_hal::ERASE_VALUE)) {
+                keystore_api::CollateralState::Keyed
+            } else if blank(secret, bao1x_hal::ERASE_VALUE) {
+                keystore_api::CollateralState::Erased
+            } else {
+                keystore_api::CollateralState::Mixed
+            }
+        };
+        let public = self.slot_mgr.read(&bao1x_api::COLLATERAL_PUBLIC).unwrap().try_into().unwrap();
+        (oem, state, public)
+    }
+
     pub fn derive_master_key(&mut self) {
         let mut ikm = Vec::<u8>::new();
         let mut salt = Vec::<u8>::new();
