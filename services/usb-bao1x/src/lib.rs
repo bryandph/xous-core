@@ -242,8 +242,10 @@ impl UsbHid {
         buf.lend_mut(self.conn, Opcode::SerialHookBinary.to_u32().unwrap())
             .or(Err(xous::Error::InternalError))
             .expect("Internal error");
-        let resp = buf.to_original::<UsbSerialBinary, _>().unwrap();
-        resp.d
+        let mut resp = buf.to_original::<UsbSerialBinary, _>().unwrap();
+        // The lent pages are unmapped when `buf` drops; zero what they held first.
+        api::scrub(&mut buf);
+        core::mem::take(&mut resp.d)
     }
 
     /// Non-blocking call that issues a serial flush command to the USB stack

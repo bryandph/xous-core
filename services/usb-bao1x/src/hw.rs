@@ -226,7 +226,16 @@ impl<'a> Bao1xUsb<'a> {
 
         loop {
             let was_full = self.serial_rx_len == self.serial_rx.len();
+            let needed = out.len() + self.serial_rx_len;
+            if needed > out.capacity() {
+                // Grown by hand, so the old allocation is zeroed and not freed with data in it.
+                let mut larger = Vec::with_capacity(needed.max(2 * out.capacity()));
+                larger.extend_from_slice(out);
+                crate::api::wipe(out);
+                *out = larger;
+            }
             out.extend_from_slice(&self.serial_rx[..self.serial_rx_len]);
+            crate::api::scrub(&mut self.serial_rx[..self.serial_rx_len]);
             self.serial_rx_len = 0;
             if !was_full {
                 break;

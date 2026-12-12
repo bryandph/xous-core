@@ -175,9 +175,44 @@ pub struct UsbSerialAscii {
     pub delimiter: Option<char>,
 }
 
+/// Serial data in either direction. It can hold secrets, such as a PIN sent
+/// to an app, so it is zeroed when dropped.
 #[derive(Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct UsbSerialBinary {
     pub d: Vec<u8>,
+}
+
+impl Drop for UsbSerialBinary {
+    fn drop(&mut self) { scrub(&mut self.d); }
+}
+
+/// Overwrites `bytes` with zeros in a way the compiler cannot drop as dead
+/// stores, for serial data that is about to be freed or reused.
+pub fn scrub(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusive reference.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Removes the first `n` bytes of `queue` and returns them, zeroing the
+/// bytes the rest of the queue moved off, so no copy stays in its spare
+/// capacity.
+pub fn take_front(queue: &mut Vec<u8>, n: usize) -> Vec<u8> {
+    let n = n.min(queue.len());
+    let front = queue[..n].to_vec();
+    let len = queue.len();
+    queue.copy_within(n.., 0);
+    scrub(&mut queue[len - n..]);
+    queue.truncate(len - n);
+    front
+}
+
+/// Empties `queue`, zeroing what it held.
+pub fn wipe(queue: &mut Vec<u8>) {
+    scrub(queue);
+    queue.clear();
 }
 
 #[derive(Debug, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
