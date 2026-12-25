@@ -33,7 +33,8 @@ enum SerialListenMode {
 
 fn main() -> ! {
     #[cfg(target_os = "xous")]
-    main_hw();
+    // expand stack size due to larger reserve for application buffers
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(main_hw).unwrap().join().unwrap();
     #[cfg(not(target_os = "xous"))]
     main_hosted::main_hosted();
 }
@@ -593,9 +594,13 @@ pub(crate) fn main_hw() -> ! {
                 }
             }),
             Opcode::IrqSerialRx => {
-                if let Some(scalar) = msg.body.scalar_message() {
-                    let valid_bytes = scalar.arg1;
-                    serial_buf.extend_from_slice(&cu.serial_rx[..valid_bytes]);
+                if msg.body.scalar_message().is_some() {
+                    // The message says only that data arrived. An earlier message may already
+                    // have taken it, and then there is nothing to hand to a listener.
+                    cu.serial_take_rx_irq_safe(&mut serial_buf);
+                    if serial_buf.is_empty() {
+                        continue;
+                    }
                     match serial_listen_mode {
                         SerialListenMode::NoListener => {
                             match std::str::from_utf8(&serial_buf) {
@@ -686,6 +691,21 @@ pub(crate) fn main_hw() -> ! {
             Opcode::SerialHookBinary => {
                 serial_listen_mode = SerialListenMode::BinaryListener;
                 serial_listener = msg_opt.take();
+                // Data that arrived while nobody was listening is handed over now. Otherwise it
+                // would wait until more data arrives.
+                if !serial_buf.is_empty() {
+                    if let Some(mut rx_msg) = serial_listener.take() {
+                        let mut response = unsafe {
+                            Buffer::from_memory_message_mut(rx_msg.body.memory_message_mut().unwrap())
+                        };
+                        let mut buf = response.to_original::<UsbSerialBinary, _>().unwrap();
+                        let n = serial_buf.len().min(SERIAL_BINARY_BUFLEN);
+                        let at_most_one_page: Vec<u8> = serial_buf.drain(..n).collect();
+                        buf.d.extend_from_slice(&at_most_one_page);
+                        response.replace(buf).unwrap();
+                        // the rx_msg will drop and respond to the listener
+                    }
+                }
             }
             Opcode::SerialHookConsole => msg_scalar_unpack!(msg, _, _, _, _, {
                 let log_conn = xous::connect(xous::SID::from_bytes(b"xous-log-server ").unwrap()).unwrap();
@@ -833,6 +853,13 @@ pub(crate) fn main_hw() -> ! {
                 buffer.replace(request).unwrap();
             }
             Opcode::LogString => {
+                // Do not queue CDC IN data before the host has configured the
+                // device. The endpoint is not polled until then, so a queued
+                // packet would occupy the endpoint's app-buffer slot across a
+                // host reset/re-enumeration (and then cannot be retired).
+                if cu.device.state() != usb_device::device::UsbDeviceState::Configured {
+                    continue;
+                }
                 // the logger API is "best effort" only. Because retries and response codes can cause problems
                 // in the logger API, if anything goes wrong, we prefer to discard characters rather than get
                 // the whole subsystem stuck in some awful recursive error handling hell.
