@@ -56,17 +56,6 @@ pub fn getrandom_inner(dest: &mut [MaybeUninit<u8>]) -> Result<(), crate::error:
     Ok(())
 }
 
-pub fn fill_buf(data: &mut [u32]) {
-    let mut tb = TrngBuf { data: [0; 1020], len: 0 };
-    assert!(data.len() <= tb.data.len());
-    tb.len = data.len() as u16;
-    let mut buf = tb.into_ipc();
-    buf.lend_mut(TRNG_CONN.load(Ordering::SeqCst), 1 /* FillTrng */).unwrap();
-    assert!(usize::from(buf.len) == data.len());
-    let len = buf.len as usize;
-    data.copy_from_slice(&buf.data[..len]);
-}
-
 pub fn next_u32() -> u32 {
     let response = xous::send_message(
         TRNG_CONN.load(Ordering::SeqCst),
